@@ -283,7 +283,7 @@ class HybridRecommender:
                 'top_reviews': top_reviews,
             }
             if explain:
-                result['explanation'] = self._build_explanation(
+                explanation = self._build_explanation(
                     title,
                     item['title'],
                     content_scores[i],
@@ -293,8 +293,13 @@ class HybridRecommender:
                     a,
                     b,
                     g,
+                    hybrid,
                     item,
                 )
+                result['confidence_score'] = explanation['confidence_score']
+                result['recommended_because'] = explanation['recommended_because']
+                result['similarity_badges'] = explanation['similarity_badges']
+                result['explanation'] = explanation
             results.append(result)
 
         results.sort(key=lambda x: x['hybrid_score'], reverse=True)
@@ -311,19 +316,69 @@ class HybridRecommender:
         alpha,
         beta,
         gamma,
+        hybrid_score,
         raw_item,
     ):
         content_terms = []
         if hasattr(self.content_model, 'explain_similarity'):
             content_terms = self.content_model.explain_similarity(source_title, candidate_title)
 
-        weighted_components = {
+        semantic_score = 0.0
+        if content_terms:
+            semantic_score = max((term.get('score', 0.0) for term in content_terms), default=0.0)
+
+        contribution_breakdown = {
             'content': round(alpha * content_score, 4),
             'collaborative': round(beta * collab_score, 4),
             'sentiment': round(gamma * sentiment_score, 4),
             'popularity_bonus': round(0.05 * popularity, 4),
         }
+
+        weighted_components = dict(contribution_breakdown)
         strongest = max(weighted_components, key=weighted_components.get)
+
+        recommended_because = []
+        if semantic_score > 0:
+            recommended_because.append(
+                f"{round(semantic_score * 100)}% semantic similarity to {source_title}"
+            )
+        elif content_score > 0.3:
+            recommended_because.append(
+                f"Strong content similarity to {source_title}"
+            )
+        if collab_score > 0.2:
+            recommended_because.append(
+                "Users with similar behavior also engaged with this item"
+            )
+        if sentiment_score > 0.6:
+            recommended_because.append("Positive sentiment signal from reviews")
+        if popularity > 0.6:
+            recommended_because.append("Popular among shoppers with many reviews")
+        if not recommended_because:
+            recommended_because.append("Balanced hybrid match across content, collaborative, and sentiment signals")
+
+        confidence_score = self._confidence_score(
+            hybrid_score,
+            content_score,
+            collab_score,
+            sentiment_score,
+            popularity,
+        )
+
+        similarity_badges = [
+            {
+                'label': 'Similarity',
+                'value': f"{round(semantic_score * 100)}%" if semantic_score > 0 else f"{round(content_score * 100)}%",
+            },
+            {
+                'label': 'Confidence',
+                'value': f"{round(confidence_score * 100)}%",
+            },
+        ]
+        if collab_score > 0:
+            similarity_badges.append({'label': 'Collaborative', 'value': f"{round(collab_score * 100)}%"})
+        if sentiment_score > 0:
+            similarity_badges.append({'label': 'Sentiment', 'value': f"{round(sentiment_score * 100)}%"})
 
         return {
             'source_item': source_title,
@@ -341,8 +396,13 @@ class HybridRecommender:
                 'raw_collaborative': round(raw_item['raw_collab'], 4),
                 'raw_sentiment': round(raw_item['raw_sentiment'], 4),
             },
+            'contribution_breakdown': contribution_breakdown,
             'weighted_components': weighted_components,
             'top_content_terms': content_terms,
+            'recommended_because': recommended_because,
+            'confidence_score': round(confidence_score, 4),
+            'similarity_score': round(semantic_score or content_score, 4),
+            'similarity_badges': similarity_badges,
             'signals': {
                 'strongest_component': strongest,
                 'collaborative_match': raw_item['raw_collab'] > 0,
@@ -350,6 +410,20 @@ class HybridRecommender:
                 'popularity': round(popularity, 4),
             },
         }
+
+    @staticmethod
+    def _confidence_score(hybrid_score, content_score, collab_score, sentiment_score, popularity):
+        support = sum(1 for score in (content_score, collab_score, sentiment_score) if score > 0.05) / 3.0
+        strongest = max(content_score, collab_score, sentiment_score)
+        balance = 1.0 - min(1.0, abs(content_score - collab_score) + abs(content_score - sentiment_score)) / 2.0
+        raw = (
+            0.40 * hybrid_score
+            + 0.25 * strongest
+            + 0.15 * support
+            + 0.10 * popularity
+            + 0.10 * balance
+        )
+        return max(0.05, min(0.99, raw))
 
     @staticmethod
     def _sentiment_label(score):

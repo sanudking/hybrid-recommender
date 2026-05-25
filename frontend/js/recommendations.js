@@ -55,6 +55,7 @@ function requestRealtimeRecommendations(title) {
   recommendationSocket.send(JSON.stringify({
     item_title: title,
     top_n: 12,
+    explain: true,
   }));
   return true;
 }
@@ -68,6 +69,7 @@ async function fallbackRecommendationRequest(title) {
       const data = await API.post('/api/realtime/behavior', {
         item_title: title,
         top_n: 12,
+        explain: true,
       });
       renderRecommendations(data);
     } catch {
@@ -109,6 +111,7 @@ function renderRecommendations(data) {
         · Content: ${(r.content_score || 0).toFixed(2)}
         · Collab: ${(r.collab_score || 0).toFixed(2)}
       </div>
+      ${renderExplanationBlock(r)}
     </div>
   `).join('');
 
@@ -125,7 +128,7 @@ function renderRecommendations(data) {
 async function loadRecommendationsOverHttp(title) {
   showLoadingBar();
   try {
-    const res = await fetch(`/api/recommend/${encodeURIComponent(title)}?top_n=12`);
+    const res = await fetch(`/api/recommend/${encodeURIComponent(title)}?top_n=12&explain=true`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     renderRecommendations(data);
@@ -156,7 +159,7 @@ export async function loadRecommendations(title) {
   showLoadingBar();
 
   try {
-    const res = await fetch(`/api/recommend?title=${encodeURIComponent(title)}&top_n=12`);
+    const res = await fetch(`/api/recommend?title=${encodeURIComponent(title)}&top_n=12&explain=true`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     renderRecommendations(data);
@@ -172,6 +175,10 @@ export async function loadRecommendations(title) {
   } finally {
     hideLoadingBar();
   }
+}
+
+export async function showRecommendations(title) {
+  return loadRecommendations(title);
 }
 
 // Helper for rendering stars (copied from original)
@@ -195,6 +202,56 @@ function escapeHtml(str) {
     if (m === '>') return '&gt;';
     return m;
   });
+}
+
+function renderExplanationBlock(rec) {
+  const explanation = rec.explanation || {};
+  const confidence = rec.confidence_score ?? explanation.confidence_score;
+  const reasons = explanation.recommended_because || rec.recommended_because || [];
+  const badges = explanation.similarity_badges || rec.similarity_badges || [];
+  const breakdown = explanation.contribution_breakdown || explanation.weighted_components || {};
+
+  const badgeMarkup = badges.length ? `
+    <div class="rec-explain__badges">
+      ${badges.map((badge) => `
+        <span class="rec-badge">
+          <span class="rec-badge__label">${escapeHtml(badge.label)}</span>
+          <span class="rec-badge__value">${escapeHtml(badge.value)}</span>
+        </span>
+      `).join('')}
+    </div>
+  ` : '';
+
+  const reasonMarkup = reasons.length ? `
+    <ul class="rec-explain__reasons">
+      ${reasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join('')}
+    </ul>
+  ` : '';
+
+  const breakdownMarkup = Object.keys(breakdown).length ? `
+    <div class="rec-explain__breakdown">
+      ${Object.entries(breakdown).map(([key, value]) => `
+        <div class="rec-breakdown__row">
+          <span class="rec-breakdown__label">${escapeHtml(key.replace(/_/g, ' '))}</span>
+          <span class="rec-breakdown__value">${Number(value).toFixed(3)}</span>
+        </div>
+      `).join('')}
+    </div>
+  ` : '';
+
+  return `
+    <details class="rec-explain">
+      <summary>
+        Why this was recommended
+        ${confidence != null ? `<span class="rec-confidence">${Math.round(Number(confidence) * 100)}% confidence</span>` : ''}
+      </summary>
+      <div class="rec-explain__body">
+        ${badgeMarkup}
+        ${reasonMarkup}
+        ${breakdownMarkup}
+      </div>
+    </details>
+  `;
 }
 
 // The API object (for realtime behavior) – adjust if your API is elsewhere
